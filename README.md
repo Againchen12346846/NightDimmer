@@ -102,7 +102,7 @@ fadeAlarm/
 | NormalBrightness | 正常亮度（%） | 100 |
 | DimBrightness | 暗亮度（%） | 10 |
 | DimTime | 变暗时间（24小时制，如 22:00） | 22:00 |
-| RecoverTime | 恢复时间（24小时制，如 07:00） | 07:00 |
+| RecoverTime | 恢复时间（24小时制，如 05:00） | 05:00 |
 | FlashDuration | 闪烁动画时长（秒） | 3 |
 | FlashCount | 闪烁次数 | 3 |
 
