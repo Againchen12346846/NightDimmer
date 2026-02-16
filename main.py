@@ -65,7 +65,7 @@ class AppConfig:
     normal_brightness: int = 100      # 正常亮度(%)
     dim_brightness: int = 10          # 暗亮度(%)
     dim_time: str = "22:00"           # 变暗时间
-    recover_time: str = "07:00"       # 恢复时间
+    recover_time: str = "05:00"       # 恢复时间
     flash_duration: int = 3           # 闪烁动画时长(秒)
     flash_count: int = 3              # 闪烁次数
 

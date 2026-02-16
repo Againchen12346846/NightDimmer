@@ -3,7 +3,7 @@
   <NormalBrightness>100</NormalBrightness>
   <DimBrightness>10</DimBrightness>
   <DimTime>22:00</DimTime>
-  <RecoverTime>07:00</RecoverTime>
+  <RecoverTime>05:00</RecoverTime>
   <FlashDuration>3</FlashDuration>
   <FlashCount>3</FlashCount>
 </Configuration>
