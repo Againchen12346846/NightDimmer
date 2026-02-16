@@ -222,11 +222,12 @@ class GammaRampController:
         result = ctypes.windll.gdi32.SetDeviceGammaRamp(self.hdc, ctypes.byref(ramp))
         return result != 0
 
-    def set_color_temp(self, temp: int, brightness: int = 100):
+    def set_color_temp(self, temp: int, brightness: int = 100) -> bool:
         """
         设置屏幕色温
         :param temp: 色温值(K), 如6500表示正常, 2000表示暖色
         :param brightness: 亮度百分比(0-100)
+        :return: 是否成功
         """
         r_factor, g_factor, b_factor = self._color_temp_to_rgb(temp)
         brightness_factor = brightness / 100.0
@@ -239,13 +240,13 @@ class GammaRampController:
         for i in range(256):
             # 标准Gamma曲线 (2.2)
             value = (i / 255.0) ** (1.0 / 2.2) * 65535
-            
+
             # 应用色温因子
             r_ramp.append(int(value * r_factor * brightness_factor))
             g_ramp.append(int(value * g_factor * brightness_factor))
             b_ramp.append(int(value * b_factor * brightness_factor))
 
-        self._apply_gamma_ramp(r_ramp, g_ramp, b_ramp)
+        return self._apply_gamma_ramp(r_ramp, g_ramp, b_ramp)
 
     def reset(self):
         """重置为默认色温(6500K)"""
@@ -343,7 +344,7 @@ class ColorScheduler:
         while self.running:
             try:
                 target_temp, progress = self._get_current_state()
-                
+
                 if progress < 1.0:
                     # 处于过渡阶段
                     from_temp = self.config.normal_color_temp if target_temp == self.config.night_color_temp else self.config.night_color_temp
@@ -352,9 +353,12 @@ class ColorScheduler:
                     current_temp = target_temp
 
                 if current_temp != self.current_temp:
-                    self.controller.set_color_temp(current_temp, self.config.brightness)
-                    self.current_temp = current_temp
-                    self.logger.debug(f"色温变化: {current_temp}K")
+                    success = self.controller.set_color_temp(current_temp, self.config.brightness)
+                    if success:
+                        self.current_temp = current_temp
+                        self.logger.info(f"色温已设置: {current_temp}K")
+                    else:
+                        self.logger.error(f"设置色温失败: {current_temp}K")
 
             except Exception as e:
                 self.logger.error(f"调度错误: {e}")
@@ -366,10 +370,25 @@ class ColorScheduler:
         """启动调度器"""
         if self.running:
             return
-        
+
         self.running = True
         self.thread = threading.Thread(target=self._schedule_loop, daemon=True)
         self.thread.start()
+
+        # 启动时立即应用当前应该的色温
+        target_temp, progress = self._get_current_state()
+        if progress < 1.0:
+            from_temp = self.config.normal_color_temp if target_temp == self.config.night_color_temp else self.config.night_color_temp
+            current_temp = self._calculate_temp_at_progress(from_temp, target_temp, progress)
+        else:
+            current_temp = target_temp
+
+        success = self.controller.set_color_temp(current_temp, self.config.brightness)
+        if success:
+            self.current_temp = current_temp
+            self.logger.info(f"启动时应用色温: {current_temp}K")
+        else:
+            self.logger.error(f"启动时设置色温失败: {current_temp}K")
 
     def stop(self):
         """停止调度器"""
@@ -473,6 +492,29 @@ class SystemTrayApp:
         else:
             self.logger.warning(f"配置文件不存在: {config_path}")
 
+    def _test_normal_temp(self, icon):
+        """测试正常色温"""
+        success = self.controller.set_color_temp(self.config_manager.config.normal_color_temp,
+                                                 self.config_manager.config.brightness)
+        if success:
+            self.logger.info(f"测试正常色温: {self.config_manager.config.normal_color_temp}K")
+        else:
+            self.logger.error(f"设置正常色温失败")
+
+    def _test_night_temp(self, icon):
+        """测试夜间色温"""
+        success = self.controller.set_color_temp(self.config_manager.config.night_color_temp,
+                                                 self.config_manager.config.brightness)
+        if success:
+            self.logger.info(f"测试夜间色温: {self.config_manager.config.night_color_temp}K")
+        else:
+            self.logger.error(f"设置夜间色温失败")
+
+    def _test_reset(self, icon):
+        """测试重置"""
+        self.controller.reset()
+        self.logger.info("测试重置色温")
+
     def _exit_app(self, icon):
         """退出应用"""
         # 恢复默认色温
@@ -490,6 +532,10 @@ class SystemTrayApp:
         icon_image = self._create_icon_image()
         
         menu = pystray.Menu(
+            pystray.MenuItem("测试 - 正常色温", self._test_normal_temp),
+            pystray.MenuItem("测试 - 夜间色温", self._test_night_temp),
+            pystray.MenuItem("测试 - 重置色温", self._test_reset),
+            pystray.Menu.SEPARATOR,
             pystray.MenuItem("打开配置文件", self._open_config_file),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出", self._exit_app)
