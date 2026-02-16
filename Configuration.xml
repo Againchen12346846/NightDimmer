@@ -1,9 +1,9 @@
 <?xml version='1.0' encoding='utf-8'?>
 <Configuration>
-  <NormalColorTemp>6500</NormalColorTemp>
-  <NightColorTemp>2000</NightColorTemp>
+  <NormalBrightness>100</NormalBrightness>
+  <DimBrightness>10</DimBrightness>
   <DimTime>22:00</DimTime>
   <RecoverTime>07:00</RecoverTime>
-  <TransitionDuration>5</TransitionDuration>
-  <Brightness>100</Brightness>
+  <FlashDuration>3</FlashDuration>
+  <FlashCount>3</FlashCount>
 </Configuration>

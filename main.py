@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-fadeAlarm - Windows系统托盘色温调节应用
-通过调节屏幕色温提醒用户适时停止使用电脑
+fadeAlarm - Windows系统托盘亮度调节应用
+通过调节屏幕亮度提醒用户适时停止使用电脑
 """
 
 import os
 import sys
 import threading
 import time
-import ctypes
-import math
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Tuple, List, Optional
-from datetime import datetime, timedelta
+from datetime import datetime
 import logging
 from logging.handlers import RotatingFileHandler
 
@@ -64,12 +62,12 @@ def setup_logging(log_file: str) -> logging.Logger:
 @dataclass
 class AppConfig:
     """应用配置数据结构"""
-    normal_color_temp: int = 6500      # 正常色温(K)
-    night_color_temp: int = 2000       # 夜间色温(K)
-    dim_time: str = "22:00"            # 变暗时间
-    recover_time: str = "07:00"        # 恢复时间
-    transition_duration: int = 5       # 过渡时长(分钟)
-    brightness: int = 100              # 亮度(0-100)
+    normal_brightness: int = 100      # 正常亮度(%)
+    dim_brightness: int = 10          # 暗亮度(%)
+    dim_time: str = "22:00"           # 变暗时间
+    recover_time: str = "07:00"       # 恢复时间
+    flash_duration: int = 3           # 闪烁动画时长(秒)
+    flash_count: int = 3              # 闪烁次数
 
     def validate(self) -> bool:
         """验证配置有效性"""
@@ -78,10 +76,10 @@ class AppConfig:
             datetime.strptime(self.dim_time, "%H:%M")
             datetime.strptime(self.recover_time, "%H:%M")
             # 验证数值范围
-            assert 1000 <= self.normal_color_temp <= 10000
-            assert 1000 <= self.night_color_temp <= 10000
-            assert 0 < self.transition_duration <= 60
-            assert 0 < self.brightness <= 100
+            assert 0 <= self.normal_brightness <= 100
+            assert 0 <= self.dim_brightness <= 100
+            assert 0 < self.flash_duration <= 60
+            assert 0 < self.flash_count <= 10
             return True
         except (ValueError, AssertionError):
             return False
@@ -123,12 +121,12 @@ class ConfigManager:
             return elem.text if elem is not None and elem.text else default
 
         config = AppConfig(
-            normal_color_temp=get_int("NormalColorTemp", self.DEFAULT_CONFIG.normal_color_temp),
-            night_color_temp=get_int("NightColorTemp", self.DEFAULT_CONFIG.night_color_temp),
+            normal_brightness=get_int("NormalBrightness", self.DEFAULT_CONFIG.normal_brightness),
+            dim_brightness=get_int("DimBrightness", self.DEFAULT_CONFIG.dim_brightness),
             dim_time=get_str("DimTime", self.DEFAULT_CONFIG.dim_time),
             recover_time=get_str("RecoverTime", self.DEFAULT_CONFIG.recover_time),
-            transition_duration=get_int("TransitionDuration", self.DEFAULT_CONFIG.transition_duration),
-            brightness=get_int("Brightness", self.DEFAULT_CONFIG.brightness)
+            flash_duration=get_int("FlashDuration", self.DEFAULT_CONFIG.flash_duration),
+            flash_count=get_int("FlashCount", self.DEFAULT_CONFIG.flash_count)
         )
 
         if not config.validate():
@@ -141,12 +139,12 @@ class ConfigManager:
         """创建默认配置文件"""
         root = ET.Element("Configuration")
         
-        ET.SubElement(root, "NormalColorTemp").text = str(self.DEFAULT_CONFIG.normal_color_temp)
-        ET.SubElement(root, "NightColorTemp").text = str(self.DEFAULT_CONFIG.night_color_temp)
+        ET.SubElement(root, "NormalBrightness").text = str(self.DEFAULT_CONFIG.normal_brightness)
+        ET.SubElement(root, "DimBrightness").text = str(self.DEFAULT_CONFIG.dim_brightness)
         ET.SubElement(root, "DimTime").text = self.DEFAULT_CONFIG.dim_time
         ET.SubElement(root, "RecoverTime").text = self.DEFAULT_CONFIG.recover_time
-        ET.SubElement(root, "TransitionDuration").text = str(self.DEFAULT_CONFIG.transition_duration)
-        ET.SubElement(root, "Brightness").text = str(self.DEFAULT_CONFIG.brightness)
+        ET.SubElement(root, "FlashDuration").text = str(self.DEFAULT_CONFIG.flash_duration)
+        ET.SubElement(root, "FlashCount").text = str(self.DEFAULT_CONFIG.flash_count)
 
         tree = ET.ElementTree(root)
         ET.indent(tree, space="  ")
@@ -159,176 +157,131 @@ class ConfigManager:
         return self.config
 
 
-# ==================== Gamma Ramp 色温控制 ====================
+# ==================== 亮度控制 ====================
 
-class GammaRampController:
-    """Windows Gamma Ramp 色温控制器"""
+class BrightnessController:
+    """屏幕亮度控制器 - 使用 screen-brightness-control 库"""
 
-    def __init__(self):
-        # 获取DC句柄
-        self.hdc = ctypes.windll.user32.GetDC(0)
-        self.gamma_array = (ctypes.c_ushort * 256)()
+    def __init__(self, logger: logging.Logger | None = None):
+        self.logger = logger or logging.getLogger("fadeAlarm")
+        self._original_brightness = None
+        try:
+            import screen_brightness_control as sbc
+            self.sbc = sbc
+            self._original_brightness = sbc.get_brightness()[0]
+            self.logger.info(f"亮度控制器初始化成功，当前亮度: {self._original_brightness}%")
+        except ImportError:
+            self.logger.error("缺少 screen-brightness-control 库，请运行: pip install screen-brightness-control")
+            self.sbc = None
+        except Exception as e:
+            self.logger.error(f"亮度控制器初始化失败: {e}")
+            self.sbc = None
 
-    def _get_dc(self):
-        """重新获取DC句柄"""
-        if self.hdc:
-            ctypes.windll.user32.ReleaseDC(0, self.hdc)
-        self.hdc = ctypes.windll.user32.GetDC(0)
-        return self.hdc != 0
-
-    def _color_temp_to_rgb(self, temp: int) -> Tuple[float, float, float]:
+    def set_brightness(self, brightness: int) -> bool:
         """
-        色温(K)转换为RGB值
-        基于Tanner Helland算法
-        """
-        temp = max(1000, min(40000, temp))
-        temp_f = temp / 100.0
-
-        # 红色分量
-        if temp_f <= 66:
-            red = 255.0
-        else:
-            red = 329.698727446 * pow(temp_f - 60, -0.1332047592)
-            red = max(0, min(255, red))
-
-        # 绿色分量
-        if temp_f <= 66:
-            green = 99.4708025861 * math.log(temp_f) - 161.1195681661
-        else:
-            green = 288.1221695283 * pow(temp_f - 60, -0.0755148492)
-        green = max(0, min(255, green))
-
-        # 蓝色分量
-        if temp_f >= 66:
-            blue = 255.0
-        elif temp_f <= 19:
-            blue = 0.0
-        else:
-            blue = 138.5177312231 * math.log(temp_f - 10) - 305.0447927307
-            blue = max(0, min(255, blue))
-
-        return (red / 255.0, green / 255.0, blue / 255.0)
-
-    def _apply_gamma_ramp(self, r_ramp: List[int], g_ramp: List[int], b_ramp: List[int]) -> bool:
-        """应用Gamma Ramp到显示器"""
-        logger = logging.getLogger("fadeAlarm")
-
-        # 确保 Ramp 值不为空
-        if not r_ramp or not g_ramp or not b_ramp:
-            logger.error("Gamma Ramp 数组为空")
-            return False
-
-        # 确保 Ramp 值不为全 0
-        if all(v == 0 for v in r_ramp) and all(v == 0 for v in g_ramp) and all(v == 0 for v in b_ramp):
-            logger.error("Gamma Ramp 所有值均为 0")
-            return False
-
-        # 构建Gamma Ramp数组结构
-        class GammaRamp(ctypes.Structure):
-            _fields_ = [
-                ("red", ctypes.c_ushort * 256),
-                ("green", ctypes.c_ushort * 256),
-                ("blue", ctypes.c_ushort * 256),
-            ]
-
-        ramp = GammaRamp()
-        for i in range(256):
-            ramp.red[i] = r_ramp[i]
-            ramp.green[i] = g_ramp[i]
-            ramp.blue[i] = b_ramp[i]
-
-        logger.debug(f"调用 SetDeviceGammaRamp, HDC={self.hdc}, R[0]={r_ramp[0]}, G[0]={g_ramp[0]}, B[0]={b_ramp[0]}, R[255]={r_ramp[255]}, G[255]={g_ramp[255]}, B[255]={b_ramp[255]}")
-
-        # 调用Windows API
-        result = ctypes.windll.gdi32.SetDeviceGammaRamp(self.hdc, ctypes.byref(ramp))
-        success = result != 0
-
-        if not success:
-            logger.error(f"SetDeviceGammaRamp 失败，返回值: {result}, HDC: {self.hdc}")
-            # 尝试重新获取DC
-            logger.info("尝试重新获取 DC...")
-            if self._get_dc():
-                logger.info("DC 已重新获取，重试...")
-                result = ctypes.windll.gdi32.SetDeviceGammaRamp(self.hdc, ctypes.byref(ramp))
-                success = result != 0
-                logger.debug(f"重试 SetDeviceGammaRamp 返回: {result}, 成功: {success}")
-
-        logger.debug(f"SetDeviceGammaRamp 最终结果: {'成功' if success else '失败'}")
-        return success
-
-    def set_color_temp(self, temp: int, brightness: int = 100) -> bool:
-        """
-        设置屏幕色温
-        :param temp: 色温值(K), 如6500表示正常, 2000表示暖色
-        :param brightness: 亮度百分比(0-100)
+        设置屏幕亮度
+        :param brightness: 亮度值(0-100)
         :return: 是否成功
         """
-        r_factor, g_factor, b_factor = self._color_temp_to_rgb(temp)
-        brightness_factor = brightness / 100.0
+        if self.sbc is None:
+            self.logger.error("亮度控制器未初始化")
+            return False
+        
+        try:
+            brightness = max(0, min(100, brightness))
+            self.sbc.set_brightness(brightness)
+            self.logger.debug(f"亮度已设置: {brightness}%")
+            return True
+        except Exception as e:
+            self.logger.error(f"设置亮度失败: {e}")
+            return False
 
-        # 构建Gamma Ramp查找表
-        r_ramp = []
-        g_ramp = []
-        b_ramp = []
+    def get_brightness(self) -> int:
+        """获取当前亮度"""
+        if self.sbc is None:
+            return 100
+        try:
+            return self.sbc.get_brightness()[0]
+        except Exception:
+            return 100
 
-        for i in range(256):
-            # 标准Gamma曲线 (2.2)
-            value = (i / 255.0) ** (1.0 / 2.2) * 65535
-
-            # 应用色温因子，确保最小值不为0
-            r_val = max(0, int(value * r_factor * brightness_factor))
-            g_val = max(0, int(value * g_factor * brightness_factor))
-            b_val = max(0, int(value * b_factor * brightness_factor))
-
-            # 确保 Ramp 值在有效范围内 (0-65535)
-            r_ramp.append(min(65535, max(0, r_val)))
-            g_ramp.append(min(65535, max(0, g_val)))
-            b_ramp.append(min(65535, max(0, b_val)))
-
-        # 确保第一个值不为0（防止全黑）
-        if r_ramp[0] == 0 and g_ramp[0] == 0 and b_ramp[0] == 0:
-            r_ramp[0] = 1
-            g_ramp[0] = 1
-            b_ramp[0] = 1
-
-        return self._apply_gamma_ramp(r_ramp, g_ramp, b_ramp)
+    def flash_animation(self, normal_brightness: int, dim_brightness: int, 
+                        duration: float = 3.0, count: int = 3) -> bool:
+        """
+        执行闪烁动画：在指定时间内进行多次由亮到暗的变化，最后保持暗
+        :param normal_brightness: 正常亮度
+        :param dim_brightness: 暗亮度
+        :param duration: 总时长(秒)
+        :param count: 闪烁次数
+        :return: 是否成功
+        """
+        if self.sbc is None:
+            self.logger.error("亮度控制器未初始化")
+            return False
+        
+        try:
+            # 每次闪烁的时间
+            flash_time = duration / count
+            # 每次闪烁内的渐变步数
+            steps = 20
+            step_time = flash_time / steps
+            
+            for cycle in range(count):
+                self.logger.info(f"闪烁动画 第 {cycle + 1}/{count} 次")
+                
+                # 由亮到暗渐变
+                for i in range(steps):
+                    progress = i / steps
+                    brightness = int(normal_brightness - (normal_brightness - dim_brightness) * progress)
+                    self.set_brightness(brightness)
+                    time.sleep(step_time)
+                
+                # 如果不是最后一次，短暂保持暗亮度后快速恢复亮
+                if cycle < count - 1:
+                    time.sleep(0.1)
+                    # 快速恢复到亮
+                    self.set_brightness(normal_brightness)
+                    time.sleep(0.1)
+            
+            # 最后保持在暗亮度
+            self.set_brightness(dim_brightness)
+            self.logger.info(f"闪烁动画完成，保持暗亮度: {dim_brightness}%")
+            return True
+            
+        except Exception as e:
+            self.logger.error(f"闪烁动画失败: {e}")
+            return False
 
     def reset(self):
-        """重置为默认色温(6500K)"""
-        self.set_color_temp(6500, 100)
-
-    def __del__(self):
-        """释放DC句柄"""
-        if self.hdc:
-            ctypes.windll.user32.ReleaseDC(0, self.hdc)
+        """重置为默认亮度(100%)"""
+        self.set_brightness(100)
 
 
 
 
 # ==================== 时间调度器 ====================
 
-class ColorScheduler:
-    """色温调度器"""
+class BrightnessScheduler:
+    """亮度调度器"""
 
-    def __init__(self, config: AppConfig, controller: GammaRampController, logger: logging.Logger | None = None):
+    def __init__(self, config: AppConfig, controller: BrightnessController, logger: logging.Logger | None = None):
         self.config = config
         self.controller = controller
         self.logger = logger or logging.getLogger("fadeAlarm")
         self.running = False
         self.thread: Optional[threading.Thread] = None
-        self.transitioning = False
-        self.current_temp = config.normal_color_temp
+        self.current_brightness = config.normal_brightness
+        self._is_dim_state = False  # 当前是否处于暗状态
+        self._last_dim_date = None  # 上次执行变暗的日期
+        self._last_recover_date = None  # 上次执行恢复的日期
 
     def _parse_time(self, time_str: str) -> Tuple[int, int]:
         """解析时间字符串"""
         h, m = map(int, time_str.split(":"))
         return h, m
 
-    def _get_current_state(self) -> Tuple[int, float]:
-        """
-        判断当前应该处于什么色温状态
-        返回: (目标色温, 过渡进度)
-        """
+    def _is_in_dim_period(self) -> bool:
+        """判断当前是否处于暗时间段"""
         now = datetime.now()
         current_minutes = now.hour * 60 + now.minute
 
@@ -338,72 +291,67 @@ class ColorScheduler:
         rec_h, rec_m = self._parse_time(self.config.recover_time)
         rec_minutes = rec_h * 60 + rec_m
 
-        transition_minutes = self.config.transition_duration
-
-        # 判断当前时间段
         if dim_minutes > rec_minutes:
             # 变暗时间 > 恢复时间 (例如: 22:00变暗, 07:00恢复)
             # 夜间时段: dim_time 到 次日 recover_time
-            if current_minutes >= dim_minutes:
-                # 已过变暗时间，处于夜间时段
-                minutes_since_dim = current_minutes - dim_minutes
-                if minutes_since_dim < transition_minutes:
-                    # 正在过渡到夜间色温
-                    progress = minutes_since_dim / transition_minutes
-                    return self.config.night_color_temp, progress
-                else:
-                    # 已在夜间色温
-                    return self.config.night_color_temp, 1.0
-            elif current_minutes < rec_minutes:
-                # 还没到恢复时间，仍处于夜间时段
-                minutes_to_rec = rec_minutes - current_minutes
-                if minutes_to_rec > transition_minutes:
-                    # 已在夜间色温
-                    return self.config.night_color_temp, 1.0
-                else:
-                    # 正在过渡到正常色温
-                    progress = (transition_minutes - minutes_to_rec) / transition_minutes
-                    return self.config.normal_color_temp, progress
-            else:
-                # 白天时段
-                return self.config.normal_color_temp, 1.0
+            return current_minutes >= dim_minutes or current_minutes < rec_minutes
         else:
-            # 变暗时间 < 恢复时间 (例如: 14:00变暗, 18:00恢复)
-            # 这种情况较少见，但仍需处理
-            if dim_minutes <= current_minutes < rec_minutes:
-                minutes_since_dim = current_minutes - dim_minutes
-                if minutes_since_dim < transition_minutes:
-                    progress = minutes_since_dim / transition_minutes
-                    return self.config.night_color_temp, progress
-                else:
-                    return self.config.night_color_temp, 1.0
-            else:
-                return self.config.normal_color_temp, 1.0
+            # 变暗时间 < 恢复时间
+            return dim_minutes <= current_minutes < rec_minutes
 
-    def _calculate_temp_at_progress(self, from_temp: int, to_temp: int, progress: float) -> int:
-        """计算过渡过程中的色温"""
-        return int(from_temp + (to_temp - from_temp) * progress)
+    def _should_flash_today(self) -> bool:
+        """检查今天是否应该执行闪烁动画"""
+        today = datetime.now().date()
+        if self._last_dim_date != today:
+            return True
+        return False
+
+    def _should_recover_today(self) -> bool:
+        """检查今天是否应该执行恢复"""
+        today = datetime.now().date()
+        if self._last_recover_date != today:
+            return True
+        return False
 
     def _schedule_loop(self):
         """调度循环"""
         while self.running:
             try:
-                target_temp, progress = self._get_current_state()
+                now = datetime.now()
+                current_minutes = now.hour * 60 + now.minute
 
-                if progress < 1.0:
-                    # 处于过渡阶段
-                    from_temp = self.config.normal_color_temp if target_temp == self.config.night_color_temp else self.config.night_color_temp
-                    current_temp = self._calculate_temp_at_progress(from_temp, target_temp, progress)
-                else:
-                    current_temp = target_temp
+                dim_h, dim_m = self._parse_time(self.config.dim_time)
+                dim_minutes = dim_h * 60 + dim_m
 
-                if current_temp != self.current_temp:
-                    success = self.controller.set_color_temp(current_temp, self.config.brightness)
+                rec_h, rec_m = self._parse_time(self.config.recover_time)
+                rec_minutes = rec_h * 60 + rec_m
+
+                # 检查是否到达变暗时间
+                if current_minutes == dim_minutes and self._should_flash_today():
+                    self.logger.info(f"到达变暗时间 {self.config.dim_time}，执行闪烁动画")
+                    success = self.controller.flash_animation(
+                        self.config.normal_brightness,
+                        self.config.dim_brightness,
+                        self.config.flash_duration,
+                        self.config.flash_count
+                    )
                     if success:
-                        self.current_temp = current_temp
-                        self.logger.info(f"色温已设置: {current_temp}K")
+                        self._is_dim_state = True
+                        self._last_dim_date = now.date()
+                        self.current_brightness = self.config.dim_brightness
                     else:
-                        self.logger.error(f"设置色温失败: {current_temp}K")
+                        self.logger.error("闪烁动画执行失败")
+
+                # 检查是否到达恢复时间
+                elif current_minutes == rec_minutes and self._should_recover_today():
+                    self.logger.info(f"到达恢复时间 {self.config.recover_time}，恢复亮度")
+                    success = self.controller.set_brightness(self.config.normal_brightness)
+                    if success:
+                        self._is_dim_state = False
+                        self._last_recover_date = now.date()
+                        self.current_brightness = self.config.normal_brightness
+                    else:
+                        self.logger.error("恢复亮度失败")
 
             except Exception as e:
                 self.logger.error(f"调度错误: {e}")
@@ -420,20 +368,17 @@ class ColorScheduler:
         self.thread = threading.Thread(target=self._schedule_loop, daemon=True)
         self.thread.start()
 
-        # 启动时立即应用当前应该的色温
-        target_temp, progress = self._get_current_state()
-        if progress < 1.0:
-            from_temp = self.config.normal_color_temp if target_temp == self.config.night_color_temp else self.config.night_color_temp
-            current_temp = self._calculate_temp_at_progress(from_temp, target_temp, progress)
+        # 启动时根据当前时间段设置亮度（不播放动画）
+        if self._is_in_dim_period():
+            self.logger.info("启动时处于暗时间段，直接设置暗亮度")
+            self.controller.set_brightness(self.config.dim_brightness)
+            self.current_brightness = self.config.dim_brightness
+            self._is_dim_state = True
         else:
-            current_temp = target_temp
-
-        success = self.controller.set_color_temp(current_temp, self.config.brightness)
-        if success:
-            self.current_temp = current_temp
-            self.logger.info(f"启动时应用色温: {current_temp}K")
-        else:
-            self.logger.error(f"启动时设置色温失败: {current_temp}K")
+            self.logger.info("启动时处于明亮时间段，设置正常亮度")
+            self.controller.set_brightness(self.config.normal_brightness)
+            self.current_brightness = self.config.normal_brightness
+            self._is_dim_state = False
 
     def stop(self):
         """停止调度器"""
@@ -499,8 +444,8 @@ class SystemTrayApp:
     """系统托盘应用"""
 
     def __init__(self, config_manager: ConfigManager,
-                 scheduler: ColorScheduler,
-                 controller: GammaRampController,
+                 scheduler: BrightnessScheduler,
+                 controller: BrightnessController,
                  logger: logging.Logger | None = None):
         self.config_manager = config_manager
         self.scheduler = scheduler
@@ -519,11 +464,11 @@ class SystemTrayApp:
         center = size // 2
         radius = size // 3
         
-        # 橙色圆圈代表色温
+        # 黄色圆圈代表亮度
         draw.ellipse(
             [center - radius, center - radius, center + radius, center + radius],
-            fill=(255, 165, 0, 200),
-            outline=(255, 200, 100, 255),
+            fill=(255, 200, 50, 200),
+            outline=(255, 220, 100, 255),
             width=2
         )
         
@@ -537,34 +482,42 @@ class SystemTrayApp:
         else:
             self.logger.warning(f"配置文件不存在: {config_path}")
 
-    def _test_normal_temp(self, icon):
-        """测试正常色温"""
-        success = self.controller.set_color_temp(self.config_manager.config.normal_color_temp,
-                                                 self.config_manager.config.brightness)
+    def _test_normal_brightness(self, icon):
+        """测试正常亮度"""
+        success = self.controller.set_brightness(self.config_manager.config.normal_brightness)
         if success:
-            self.logger.info(f"测试正常色温: {self.config_manager.config.normal_color_temp}K")
+            self.logger.info(f"测试正常亮度: {self.config_manager.config.normal_brightness}%")
         else:
-            self.logger.error(f"设置正常色温失败")
+            self.logger.error("设置正常亮度失败")
 
-    def _test_night_temp(self, icon):
-        """测试夜间色温"""
-        success = self.controller.set_color_temp(self.config_manager.config.night_color_temp,
-                                                 self.config_manager.config.brightness)
+    def _test_dim_brightness(self, icon):
+        """测试暗亮度"""
+        success = self.controller.set_brightness(self.config_manager.config.dim_brightness)
         if success:
-            self.logger.info(f"测试夜间色温: {self.config_manager.config.night_color_temp}K")
+            self.logger.info(f"测试暗亮度: {self.config_manager.config.dim_brightness}%")
         else:
-            self.logger.error(f"设置夜间色温失败")
+            self.logger.error("设置暗亮度失败")
+
+    def _test_flash_animation(self, icon):
+        """测试闪烁动画"""
+        self.logger.info("手动测试闪烁动画")
+        self.controller.flash_animation(
+            self.config_manager.config.normal_brightness,
+            self.config_manager.config.dim_brightness,
+            self.config_manager.config.flash_duration,
+            self.config_manager.config.flash_count
+        )
 
     def _test_reset(self, icon):
         """测试重置"""
         self.controller.reset()
-        self.logger.info("测试重置色温")
+        self.logger.info("测试重置亮度到100%")
 
     def _exit_app(self, icon):
         """退出应用"""
-        # 恢复默认色温
+        # 恢复默认亮度
         self.controller.reset()
-        self.logger.info("已恢复默认色温")
+        self.logger.info("已恢复默认亮度")
         
         # 停止调度器
         self.scheduler.stop()
@@ -577,9 +530,10 @@ class SystemTrayApp:
         icon_image = self._create_icon_image()
         
         menu = pystray.Menu(
-            pystray.MenuItem("测试 - 正常色温", self._test_normal_temp),
-            pystray.MenuItem("测试 - 夜间色温", self._test_night_temp),
-            pystray.MenuItem("测试 - 重置色温", self._test_reset),
+            pystray.MenuItem("测试 - 正常亮度", self._test_normal_brightness),
+            pystray.MenuItem("测试 - 暗亮度", self._test_dim_brightness),
+            pystray.MenuItem("测试 - 闪烁动画", self._test_flash_animation),
+            pystray.MenuItem("测试 - 重置亮度", self._test_reset),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("打开配置文件", self._open_config_file),
             pystray.Menu.SEPARATOR,
@@ -612,8 +566,8 @@ class FadeAlarmApp:
 
         # 初始化组件
         self.config_manager = ConfigManager(self.config_path, self.logger)
-        self.controller = GammaRampController()
-        self.scheduler = ColorScheduler(self.config_manager.config, self.controller, self.logger)
+        self.controller = BrightnessController(self.logger)
+        self.scheduler = BrightnessScheduler(self.config_manager.config, self.controller, self.logger)
         self.watcher = None
         self.tray_app = None
 
@@ -652,7 +606,7 @@ class FadeAlarmApp:
         """关闭应用"""
         self.logger.info("正在关闭 fadeAlarm...")
         
-        # 恢复默认色温
+        # 恢复默认亮度
         self.controller.reset()
         
         # 停止调度器
