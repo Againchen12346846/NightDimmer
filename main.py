@@ -169,6 +169,13 @@ class GammaRampController:
         self.hdc = ctypes.windll.user32.GetDC(0)
         self.gamma_array = (ctypes.c_ushort * 256)()
 
+    def _get_dc(self):
+        """重新获取DC句柄"""
+        if self.hdc:
+            ctypes.windll.user32.ReleaseDC(0, self.hdc)
+        self.hdc = ctypes.windll.user32.GetDC(0)
+        return self.hdc != 0
+
     def _color_temp_to_rgb(self, temp: int) -> Tuple[float, float, float]:
         """
         色温(K)转换为RGB值
@@ -204,6 +211,18 @@ class GammaRampController:
 
     def _apply_gamma_ramp(self, r_ramp: List[int], g_ramp: List[int], b_ramp: List[int]) -> bool:
         """应用Gamma Ramp到显示器"""
+        logger = logging.getLogger("fadeAlarm")
+
+        # 确保 Ramp 值不为空
+        if not r_ramp or not g_ramp or not b_ramp:
+            logger.error("Gamma Ramp 数组为空")
+            return False
+
+        # 确保 Ramp 值不为全 0
+        if all(v == 0 for v in r_ramp) and all(v == 0 for v in g_ramp) and all(v == 0 for v in b_ramp):
+            logger.error("Gamma Ramp 所有值均为 0")
+            return False
+
         # 构建Gamma Ramp数组结构
         class GammaRamp(ctypes.Structure):
             _fields_ = [
@@ -218,9 +237,24 @@ class GammaRampController:
             ramp.green[i] = g_ramp[i]
             ramp.blue[i] = b_ramp[i]
 
+        logger.debug(f"调用 SetDeviceGammaRamp, HDC={self.hdc}, R[0]={r_ramp[0]}, G[0]={g_ramp[0]}, B[0]={b_ramp[0]}, R[255]={r_ramp[255]}, G[255]={g_ramp[255]}, B[255]={b_ramp[255]}")
+
         # 调用Windows API
         result = ctypes.windll.gdi32.SetDeviceGammaRamp(self.hdc, ctypes.byref(ramp))
-        return result != 0
+        success = result != 0
+
+        if not success:
+            logger.error(f"SetDeviceGammaRamp 失败，返回值: {result}, HDC: {self.hdc}")
+            # 尝试重新获取DC
+            logger.info("尝试重新获取 DC...")
+            if self._get_dc():
+                logger.info("DC 已重新获取，重试...")
+                result = ctypes.windll.gdi32.SetDeviceGammaRamp(self.hdc, ctypes.byref(ramp))
+                success = result != 0
+                logger.debug(f"重试 SetDeviceGammaRamp 返回: {result}, 成功: {success}")
+
+        logger.debug(f"SetDeviceGammaRamp 最终结果: {'成功' if success else '失败'}")
+        return success
 
     def set_color_temp(self, temp: int, brightness: int = 100) -> bool:
         """
@@ -241,10 +275,21 @@ class GammaRampController:
             # 标准Gamma曲线 (2.2)
             value = (i / 255.0) ** (1.0 / 2.2) * 65535
 
-            # 应用色温因子
-            r_ramp.append(int(value * r_factor * brightness_factor))
-            g_ramp.append(int(value * g_factor * brightness_factor))
-            b_ramp.append(int(value * b_factor * brightness_factor))
+            # 应用色温因子，确保最小值不为0
+            r_val = max(0, int(value * r_factor * brightness_factor))
+            g_val = max(0, int(value * g_factor * brightness_factor))
+            b_val = max(0, int(value * b_factor * brightness_factor))
+
+            # 确保 Ramp 值在有效范围内 (0-65535)
+            r_ramp.append(min(65535, max(0, r_val)))
+            g_ramp.append(min(65535, max(0, g_val)))
+            b_ramp.append(min(65535, max(0, b_val)))
+
+        # 确保第一个值不为0（防止全黑）
+        if r_ramp[0] == 0 and g_ramp[0] == 0 and b_ramp[0] == 0:
+            r_ramp[0] = 1
+            g_ramp[0] = 1
+            b_ramp[0] = 1
 
         return self._apply_gamma_ramp(r_ramp, g_ramp, b_ramp)
 
