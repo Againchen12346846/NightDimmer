@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-fadeAlarm - Windows系统托盘亮度调节应用
+NightDimmer - Windows系统托盘亮度调节应用
 通过调节屏幕亮度提醒用户适时停止使用电脑
 """
 
@@ -30,7 +30,7 @@ except ImportError as e:
 
 def setup_logging(log_file: str) -> logging.Logger:
     """配置日志系统"""
-    logger = logging.getLogger("fadeAlarm")
+    logger = logging.getLogger("NightDimmer")
     logger.setLevel(logging.DEBUG)
 
     # 避免重复添加handler
@@ -92,7 +92,7 @@ class ConfigManager:
 
     def __init__(self, config_path: str, logger: logging.Logger | None = None):
         self.config_path = config_path
-        self.logger = logger or logging.getLogger("fadeAlarm")
+        self.logger = logger or logging.getLogger("NightDimmer")
         self.config = self._load_or_create_config()
 
     def _load_or_create_config(self) -> AppConfig:
@@ -163,7 +163,7 @@ class BrightnessController:
     """屏幕亮度控制器 - 使用 screen-brightness-control 库"""
 
     def __init__(self, logger: logging.Logger | None = None):
-        self.logger = logger or logging.getLogger("fadeAlarm")
+        self.logger = logger or logging.getLogger("NightDimmer")
         self._original_brightness = None
         try:
             import screen_brightness_control as sbc
@@ -267,7 +267,7 @@ class BrightnessScheduler:
     def __init__(self, config: AppConfig, controller: BrightnessController, logger: logging.Logger | None = None):
         self.config = config
         self.controller = controller
-        self.logger = logger or logging.getLogger("fadeAlarm")
+        self.logger = logger or logging.getLogger("NightDimmer")
         self.running = False
         self.thread: Optional[threading.Thread] = None
         self.current_brightness = config.normal_brightness
@@ -450,7 +450,7 @@ class SystemTrayApp:
         self.config_manager = config_manager
         self.scheduler = scheduler
         self.controller = controller
-        self.logger = logger or logging.getLogger("fadeAlarm")
+        self.logger = logger or logging.getLogger("NightDimmer")
         self.tray_icon = None
 
     def _create_icon_image(self) -> Image.Image:
@@ -540,14 +540,14 @@ class SystemTrayApp:
             pystray.MenuItem("退出", self._exit_app)
         )
         
-        self.tray_icon = pystray.Icon("fadeAlarm", icon_image, "fadeAlarm", menu)
+        self.tray_icon = pystray.Icon("NightDimmer", icon_image, "NightDimmer", menu)
         self.tray_icon.run()
 
 
 # ==================== 主程序 ====================
 
-class FadeAlarmApp:
-    """fadeAlarm主应用"""
+class NightDimmerApp:
+    """NightDimmer主应用"""
 
     def __init__(self):
         # 确定配置文件路径
@@ -559,7 +559,7 @@ class FadeAlarmApp:
             app_dir = os.path.dirname(os.path.abspath(__file__))
 
         # 初始化日志
-        self.log_file = os.path.join(app_dir, "fadeAlarm.log")
+        self.log_file = os.path.join(app_dir, "NightDimmer.log")
         self.logger = setup_logging(self.log_file)
 
         self.config_path = os.path.join(app_dir, "Configuration.xml")
@@ -580,7 +580,7 @@ class FadeAlarmApp:
 
     def run(self):
         """运行应用"""
-        self.logger.info("fadeAlarm 启动中...")
+        self.logger.info("NightDimmer 启动中...")
         
         # 启动配置文件监视
         self.watcher = ConfigWatcher(self.config_path, self._on_config_changed)
@@ -604,7 +604,7 @@ class FadeAlarmApp:
 
     def shutdown(self):
         """关闭应用"""
-        self.logger.info("正在关闭 fadeAlarm...")
+        self.logger.info("正在关闭 NightDimmer...")
         
         # 恢复默认亮度
         self.controller.reset()
@@ -616,12 +616,12 @@ class FadeAlarmApp:
         if self.watcher:
             self.watcher.stop()
 
-        self.logger.info("fadeAlarm 已退出")
+        self.logger.info("NightDimmer 已退出")
 
 
 def main():
     """程序入口"""
-    app = FadeAlarmApp()
+    app = NightDimmerApp()
     app.run()
 
 

@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 echo ====================================
-echo fadeAlarm 打包脚本
+echo NightDimmer 打包脚本
 echo ====================================
 echo.
 
@@ -13,7 +13,7 @@ echo 清理完成
 echo.
 
 echo [2/4] 开始打包...
-pyinstaller --distpath bin fadeAlarm.spec
+pyinstaller --distpath bin NightDimmer.spec
 if errorlevel 1 (
     echo 打包失败！
     pause
@@ -30,6 +30,6 @@ echo.
 echo [4/4] 打包完成！
 echo ====================================
 echo 输出目录: bin\
-echo 可执行文件: bin\fadeAlarm.exe
+echo 可执行文件: bin\NightDimmer.exe
 echo ====================================
 ::pause

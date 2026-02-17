@@ -1,8 +1,8 @@
-# fadeAlarm
+# NightDimmer
 
 ## 项目目的
 
-fadeAlarm 是一个桌面应用程序，旨在通过调节屏幕亮度，提醒用户适时停止使用电脑。程序会根据配置的时间点自动调整屏幕亮度，在指定时间触发闪烁动画，帮助用户建立健康的使用习惯。
+NightDimmer 是一个桌面应用程序，旨在通过调节屏幕亮度，提醒用户适时停止使用电脑。程序会根据配置的时间点自动调整屏幕亮度，在指定时间触发闪烁动画，帮助用户建立健康的使用习惯。
 
 ### 工作原理
 
@@ -68,12 +68,12 @@ fadeAlarm 是一个桌面应用程序，旨在通过调节屏幕亮度，提醒�
 ## 项目结构
 
 ```
-fadeAlarm/
+NightDimmer/
 ├── README.md              # 项目说明文档
 ├── main.py                # 程序入口文件
 ├── requirements.txt       # Python 依赖列表
 ├── bin/                   # 打包生成文件目录（自动创建）
-│   └── fadeAlarm.exe     # 可执行文件
+│   └── NightDimmer.exe    # 可执行文件
 └── Configuration.xml      # 配置文件，首次运行自动创建
 ```
 
@@ -152,7 +152,7 @@ pip install pyinstaller
 pyinstaller --onefile --windowed --distpath bin main.py
 ```
 
-打包完成后，可执行文件将生成在 `bin` 目录下，文件名为 `fadeAlarm.exe`。
+打包完成后，可执行文件将生成在 `bin` 目录下，文件名为 `NightDimmer.exe`。
 
 **注意**：
 - `--onefile` 参数将所有依赖打包到单个 EXE 文件
