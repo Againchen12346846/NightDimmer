@@ -252,9 +252,9 @@ class BrightnessController:
             self.logger.error(f"闪烁动画失败: {e}")
             return False
 
-    def reset(self):
-        """重置为默认亮度(100%)"""
-        self.set_brightness(100)
+    def reset(self, normal_brightness: int = 100):
+        """重置为正常亮度"""
+        self.set_brightness(normal_brightness)
 
 
 
@@ -510,14 +510,16 @@ class SystemTrayApp:
 
     def _test_reset(self, icon):
         """测试重置"""
-        self.controller.reset()
-        self.logger.info("测试重置亮度到100%")
+        normal_brightness = self.config_manager.config.normal_brightness
+        self.controller.reset(normal_brightness)
+        self.logger.info(f"测试重置亮度到{normal_brightness}%")
 
     def _exit_app(self, icon):
         """退出应用"""
-        # 恢复默认亮度
-        self.controller.reset()
-        self.logger.info("已恢复默认亮度")
+        # 恢复正常亮度
+        normal_brightness = self.config_manager.config.normal_brightness
+        self.controller.reset(normal_brightness)
+        self.logger.info(f"已恢复正常亮度{normal_brightness}%")
         
         # 停止调度器
         self.scheduler.stop()
@@ -605,9 +607,10 @@ class NightDimmerApp:
     def shutdown(self):
         """关闭应用"""
         self.logger.info("正在关闭 NightDimmer...")
-        
-        # 恢复默认亮度
-        self.controller.reset()
+
+        # 恢复正常亮度
+        normal_brightness = self.config_manager.config.normal_brightness
+        self.controller.reset(normal_brightness)
         
         # 停止调度器
         self.scheduler.stop()
