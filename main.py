@@ -12,7 +12,7 @@ import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Tuple, List, Optional
-from datetime import datetime
+from datetime import datetime, timedelta
 import logging
 from logging.handlers import RotatingFileHandler
 
@@ -274,6 +274,8 @@ class BrightnessScheduler:
         self._is_dim_state = False  # 当前是否处于暗状态
         self._last_dim_date = None  # 上次执行变暗的日期
         self._last_recover_date = None  # 上次执行恢复的日期
+        self._grace_minutes = 0  # 宽限时间（分钟）
+        self._grace_end_time = None  # 宽限结束时间
 
     def _parse_time(self, time_str: str) -> Tuple[int, int]:
         """解析时间字符串"""
@@ -313,6 +315,31 @@ class BrightnessScheduler:
             return True
         return False
 
+    def _is_in_grace_period(self) -> bool:
+        """检查是否处于宽限期内"""
+        if self._grace_minutes <= 0 or self._grace_end_time is None:
+            return False
+        if datetime.now() >= self._grace_end_time:
+            # 宽限期已过，自动恢复亮度
+            self.logger.info("宽限期已结束，自动恢复亮度")
+            self._grace_minutes = 0
+            self._grace_end_time = None
+            return False
+        return True
+
+    def set_grace_minutes(self, minutes: int):
+        """设置宽限时间"""
+        self._grace_minutes = minutes
+        self._grace_end_time = datetime.now() + timedelta(minutes=minutes)
+        self.logger.info(f"设置宽限时间: {minutes}分钟，将在此时间后恢复变暗: {self._grace_end_time.strftime('%H:%M:%S')}")
+        # 如果当前处于暗状态，立即恢复正常亮度
+        if self._is_dim_state:
+            success = self.controller.set_brightness(self.config.normal_brightness)
+            if success:
+                self.logger.info(f"宽限期间恢复到正常亮度: {self.config.normal_brightness}%")
+                self._is_dim_state = False
+                self.current_brightness = self.config.normal_brightness
+
     def _schedule_loop(self):
         """调度循环"""
         while self.running:
@@ -325,6 +352,12 @@ class BrightnessScheduler:
 
                 rec_h, rec_m = self._parse_time(self.config.recover_time)
                 rec_minutes = rec_h * 60 + rec_m
+
+                # 检查是否处于宽限期
+                if self._is_in_grace_period():
+                    # 宽限期间跳过变暗检查
+                    time.sleep(1)
+                    continue
 
                 # 检查是否到达变暗时间
                 if current_minutes == dim_minutes and self._should_flash_today():
@@ -514,6 +547,14 @@ class SystemTrayApp:
         self.controller.reset(normal_brightness)
         self.logger.info(f"测试重置亮度到{normal_brightness}%")
 
+    def _grace_10_minutes(self, icon):
+        """宽限10分钟"""
+        self.scheduler.set_grace_minutes(10)
+
+    def _grace_30_minutes(self, icon):
+        """宽限30分钟"""
+        self.scheduler.set_grace_minutes(30)
+
     def _exit_app(self, icon):
         """退出应用"""
         # 恢复正常亮度
@@ -536,6 +577,9 @@ class SystemTrayApp:
             pystray.MenuItem("测试 - 暗亮度", self._test_dim_brightness),
             pystray.MenuItem("测试 - 闪烁动画", self._test_flash_animation),
             pystray.MenuItem("测试 - 重置亮度", self._test_reset),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("宽限10分钟", self._grace_10_minutes),
+            pystray.MenuItem("宽限30分钟", self._grace_30_minutes),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("打开配置文件", self._open_config_file),
             pystray.Menu.SEPARATOR,
