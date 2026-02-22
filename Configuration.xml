@@ -5,5 +5,5 @@
   <DimTime>22:00</DimTime>
   <RecoverTime>05:00</RecoverTime>
   <FlashDuration>3</FlashDuration>
-  <FlashCount>3</FlashCount>
+  <FlashCount>1</FlashCount>
 </Configuration>

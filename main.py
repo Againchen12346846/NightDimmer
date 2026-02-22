@@ -272,10 +272,11 @@ class BrightnessScheduler:
         self.thread: Optional[threading.Thread] = None
         self.current_brightness = config.normal_brightness
         self._is_dim_state = False  # 当前是否处于暗状态
+        self._is_changing = False  # 是否正在执行亮度变化
         self._last_dim_date = None  # 上次执行变暗的日期
         self._last_recover_date = None  # 上次执行恢复的日期
-        self._grace_minutes = 0  # 宽限时间（分钟）
         self._grace_end_time = None  # 宽限结束时间
+        self._grace_was_dim_state = False  # 宽限开始时的状态（宽限结束后是否需要变暗）
 
     def _parse_time(self, time_str: str) -> Tuple[int, int]:
         """解析时间字符串"""
@@ -316,78 +317,147 @@ class BrightnessScheduler:
         return False
 
     def _is_in_grace_period(self) -> bool:
-        """检查是否处于宽限期内"""
-        if self._grace_minutes <= 0 or self._grace_end_time is None:
+        """
+        检查是否处于宽限期内
+        :return: 是否在宽限期内
+        """
+        if self._grace_end_time is None:
             return False
-        if datetime.now() >= self._grace_end_time:
-            # 宽限期已过，自动恢复亮度
-            self.logger.info("宽限期已结束，自动恢复亮度")
-            self._grace_minutes = 0
+
+        now = datetime.now()
+        remaining_seconds = int((self._grace_end_time - now).total_seconds())
+
+        if remaining_seconds <= 0:
+            # 宽限期已过，恢复之前的变暗计划
+            self.logger.info("宽限期已结束")
             self._grace_end_time = None
             return False
+
         return True
 
     def set_grace_minutes(self, minutes: int):
-        """设置宽限时间"""
-        self._grace_minutes = minutes
-        self._grace_end_time = datetime.now() + timedelta(minutes=minutes)
-        self.logger.info(f"设置宽限时间: {minutes}分钟，将在此时间后恢复变暗: {self._grace_end_time.strftime('%H:%M:%S')}")
+        """
+        设置宽限时间
+        :param minutes: 宽限分钟数
+        """
+        now = datetime.now()
+        self._grace_end_time = now + timedelta(minutes=minutes)
+
+        # 记录宽限开始时的状态：如果当前应该是暗的，宽限结束后需要变暗
+        self._grace_was_dim_state = self._is_in_dim_period()
+
+        self.logger.info(f"设置宽限时间: {minutes}分钟，结束时间: {self._grace_end_time.strftime('%H:%M:%S')}")
+        self.logger.info(f"宽限结束后{'需要变暗' if self._grace_was_dim_state else '保持亮度不变'}")
+
         # 如果当前处于暗状态，立即恢复正常亮度
         if self._is_dim_state:
+            self._is_changing = True
             success = self.controller.set_brightness(self.config.normal_brightness)
+            self._is_changing = False
             if success:
                 self.logger.info(f"宽限期间恢复到正常亮度: {self.config.normal_brightness}%")
                 self._is_dim_state = False
                 self.current_brightness = self.config.normal_brightness
+            else:
+                self.logger.error("恢复正常亮度失败")
+
+    def reset_grace(self):
+        """重置宽限计时，清除所有宽限设置"""
+        if self._grace_end_time is not None:
+            self.logger.info("重置宽限计时，清除所有宽限设置")
+            self._grace_end_time = None
+            self._grace_was_dim_state = False
+
+            # 如果当前应该是暗的，立即执行变暗
+            if self._is_in_dim_period() and not self._is_dim_state:
+                self.logger.info("重置后立即执行变暗")
+                self._is_changing = True
+                success = self.controller.flash_animation(
+                    self.config.normal_brightness,
+                    self.config.dim_brightness,
+                    self.config.flash_duration,
+                    self.config.flash_count
+                )
+                self._is_changing = False
+                if success:
+                    self._is_dim_state = True
+                    self.current_brightness = self.config.dim_brightness
+                else:
+                    self.logger.error("重置后变暗失败")
+        else:
+            self.logger.info("当前没有宽限计时，无需重置")
+
+    def get_grace_remaining(self) -> Tuple[int, int]:
+        """
+        获取剩余宽限时间
+        :return: (剩余分钟, 剩余秒数)
+        """
+        if self._grace_end_time is None:
+            return (0, 0)
+
+        now = datetime.now()
+        remaining_seconds = int((self._grace_end_time - now).total_seconds())
+
+        if remaining_seconds <= 0:
+            return (0, 0)
+
+        minutes = remaining_seconds // 60
+        seconds = remaining_seconds % 60
+        return (minutes, seconds)
 
     def _schedule_loop(self):
         """调度循环"""
         while self.running:
             try:
-                now = datetime.now()
-                current_minutes = now.hour * 60 + now.minute
-
-                dim_h, dim_m = self._parse_time(self.config.dim_time)
-                dim_minutes = dim_h * 60 + dim_m
-
-                rec_h, rec_m = self._parse_time(self.config.recover_time)
-                rec_minutes = rec_h * 60 + rec_m
-
-                # 检查是否处于宽限期
-                if self._is_in_grace_period():
-                    # 宽限期间跳过变暗检查
+                # 如果正在执行亮度变化，跳过本次检查
+                if self._is_changing:
                     time.sleep(1)
                     continue
 
-                # 检查是否到达变暗时间
-                if current_minutes == dim_minutes and self._should_flash_today():
-                    self.logger.info(f"到达变暗时间 {self.config.dim_time}，执行闪烁动画")
+                # 检查是否处于宽限期
+                if self._is_in_grace_period():
+                    # 宽限期间跳过变暗检查，保持当前状态
+                    time.sleep(1)
+                    continue
+
+                # 检查当前是否处于暗时间段
+                should_be_dim = self._is_in_dim_period()
+
+                # 状态转换：从亮变暗
+                if should_be_dim and not self._is_dim_state:
+                    self.logger.info(f"进入暗时间段 ({self.config.dim_time} - {self.config.recover_time})，执行闪烁动画")
+                    self._is_changing = True
                     success = self.controller.flash_animation(
                         self.config.normal_brightness,
                         self.config.dim_brightness,
                         self.config.flash_duration,
                         self.config.flash_count
                     )
+                    self._is_changing = False
                     if success:
                         self._is_dim_state = True
-                        self._last_dim_date = now.date()
+                        self._last_dim_date = datetime.now().date()
                         self.current_brightness = self.config.dim_brightness
                     else:
                         self.logger.error("闪烁动画执行失败")
 
-                # 检查是否到达恢复时间
-                elif current_minutes == rec_minutes and self._should_recover_today():
-                    self.logger.info(f"到达恢复时间 {self.config.recover_time}，恢复亮度")
+                # 状态转换：从暗变亮
+                elif not should_be_dim and self._is_dim_state:
+                    self.logger.info(f"离开暗时间段，恢复正常亮度")
+                    self._is_changing = True
                     success = self.controller.set_brightness(self.config.normal_brightness)
+                    self._is_changing = False
                     if success:
                         self._is_dim_state = False
-                        self._last_recover_date = now.date()
+                        self._last_recover_date = datetime.now().date()
                         self.current_brightness = self.config.normal_brightness
                     else:
-                        self.logger.error("恢复亮度失败")
+                        self.logger.error("恢复正常亮度失败")
 
             except Exception as e:
                 self.logger.error(f"调度错误: {e}")
+                # 发生异常时重置变化标志
+                self._is_changing = False
 
             # 每秒检查一次
             time.sleep(1)
@@ -555,6 +625,57 @@ class SystemTrayApp:
         """宽限30分钟"""
         self.scheduler.set_grace_minutes(30)
 
+    def _reset_grace(self, icon):
+        """重置宽限计时"""
+        self.scheduler.reset_grace()
+
+    def _show_grace_remaining(self, icon):
+        """显示宽限剩余时间"""
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+
+            # 隐藏主窗口
+            root = tk.Tk()
+            root.withdraw()
+
+            # 获取剩余时间
+            minutes, seconds = self.scheduler.get_grace_remaining()
+
+            if minutes == 0 and seconds == 0:
+                message = "当前没有宽限计时"
+            else:
+                message = f"宽限剩余时间：\n{minutes} 分钟 {seconds} 秒"
+
+            # 显示消息框
+            messagebox.showinfo("宽限剩余", message)
+
+            # 关闭窗口
+            root.destroy()
+
+            self.logger.info(f"显示宽限剩余时间: {minutes}分{seconds}秒")
+
+        except Exception as e:
+            self.logger.error(f"显示宽限剩余时间失败: {e}")
+
+    def _build_menu(self):
+        """构建菜单"""
+        return pystray.Menu(
+            pystray.MenuItem("测试 - 正常亮度", self._test_normal_brightness),
+            pystray.MenuItem("测试 - 暗亮度", self._test_dim_brightness),
+            pystray.MenuItem("测试 - 闪烁动画", self._test_flash_animation),
+            pystray.MenuItem("测试 - 重置亮度", self._test_reset),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("宽限10分钟", self._grace_10_minutes),
+            pystray.MenuItem("宽限30分钟", self._grace_30_minutes),
+            pystray.MenuItem("宽限剩余", self._show_grace_remaining),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("重置管理", self._reset_grace),
+            pystray.MenuItem("打开配置文件", self._open_config_file),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("退出", self._exit_app)
+        )
+
     def _exit_app(self, icon):
         """退出应用"""
         # 恢复正常亮度
@@ -571,22 +692,12 @@ class SystemTrayApp:
     def run(self):
         """运行托盘应用"""
         icon_image = self._create_icon_image()
-        
-        menu = pystray.Menu(
-            pystray.MenuItem("测试 - 正常亮度", self._test_normal_brightness),
-            pystray.MenuItem("测试 - 暗亮度", self._test_dim_brightness),
-            pystray.MenuItem("测试 - 闪烁动画", self._test_flash_animation),
-            pystray.MenuItem("测试 - 重置亮度", self._test_reset),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("宽限10分钟", self._grace_10_minutes),
-            pystray.MenuItem("宽限30分钟", self._grace_30_minutes),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("打开配置文件", self._open_config_file),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("退出", self._exit_app)
-        )
-        
+
+        # 构建初始菜单
+        menu = self._build_menu()
+
         self.tray_icon = pystray.Icon("NightDimmer", icon_image, "NightDimmer", menu)
+
         self.tray_icon.run()
 
 
