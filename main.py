@@ -165,6 +165,7 @@ class BrightnessController:
     def __init__(self, logger: logging.Logger | None = None):
         self.logger = logger or logging.getLogger("NightDimmer")
         self._original_brightness = None
+        self._animation_interrupted = False  # 动画中断标志
         try:
             import screen_brightness_control as sbc
             self.sbc = sbc
@@ -176,6 +177,15 @@ class BrightnessController:
         except Exception as e:
             self.logger.error(f"亮度控制器初始化失败: {e}")
             self.sbc = None
+
+    def interrupt_animation(self):
+        """中断正在进行的动画"""
+        self._animation_interrupted = True
+        self.logger.info("收到中断信号，正在停止动画")
+
+    def reset_interrupt(self):
+        """重置中断标志"""
+        self._animation_interrupted = False
 
     def set_brightness(self, brightness: int) -> bool:
         """
@@ -205,7 +215,7 @@ class BrightnessController:
         except Exception:
             return 100
 
-    def flash_animation(self, normal_brightness: int, dim_brightness: int, 
+    def flash_animation(self, normal_brightness: int, dim_brightness: int,
                         duration: float = 3.0, count: int = 3) -> bool:
         """
         执行闪烁动画：在指定时间内进行多次由亮到暗的变化，最后保持暗
@@ -218,36 +228,61 @@ class BrightnessController:
         if self.sbc is None:
             self.logger.error("亮度控制器未初始化")
             return False
-        
+
+        # 重置中断标志
+        self._animation_interrupted = False
+
         try:
             # 每次闪烁的时间
             flash_time = duration / count
             # 每次闪烁内的渐变步数
             steps = 20
             step_time = flash_time / steps
-            
+
             for cycle in range(count):
+                # 检查是否被中断
+                if self._animation_interrupted:
+                    self.logger.info("闪烁动画被中断")
+                    return False
+
                 self.logger.info(f"闪烁动画 第 {cycle + 1}/{count} 次")
-                
+
                 # 由亮到暗渐变
                 for i in range(steps):
+                    # 每步都检查中断
+                    if self._animation_interrupted:
+                        self.logger.info("闪烁动画被中断")
+                        return False
+
                     progress = i / steps
                     brightness = int(normal_brightness - (normal_brightness - dim_brightness) * progress)
                     self.set_brightness(brightness)
                     time.sleep(step_time)
-                
+
                 # 如果不是最后一次，短暂保持暗亮度后快速恢复亮
                 if cycle < count - 1:
+                    if self._animation_interrupted:
+                        self.logger.info("闪烁动画被中断")
+                        return False
                     time.sleep(0.1)
+
                     # 快速恢复到亮
+                    if self._animation_interrupted:
+                        self.logger.info("闪烁动画被中断")
+                        return False
                     self.set_brightness(normal_brightness)
                     time.sleep(0.1)
-            
+
+            # 检查最后一次设置前是否被中断
+            if self._animation_interrupted:
+                self.logger.info("闪烁动画被中断")
+                return False
+
             # 最后保持在暗亮度
             self.set_brightness(dim_brightness)
             self.logger.info(f"闪烁动画完成，保持暗亮度: {dim_brightness}%")
             return True
-            
+
         except Exception as e:
             self.logger.error(f"闪烁动画失败: {e}")
             return False
@@ -340,6 +375,11 @@ class BrightnessScheduler:
         设置宽限时间
         :param minutes: 宽限分钟数
         """
+        # 如果正在执行动画，先中断
+        if self._is_changing:
+            self.logger.info("正在执行亮度变化，发送中断信号")
+            self.controller.interrupt_animation()
+
         now = datetime.now()
         self._grace_end_time = now + timedelta(minutes=minutes)
 
@@ -427,6 +467,8 @@ class BrightnessScheduler:
                         self.config.flash_count
                     )
                     self._is_changing = False
+                    # 重置中断标志
+                    self.controller.reset_interrupt()
                     if success:
                         self._is_dim_state = True
                         self._last_dim_date = datetime.now().date()
