@@ -362,30 +362,23 @@ class BrightnessScheduler:
                 self.logger.error("恢复正常亮度失败")
 
     def reset_grace(self):
-        """重置宽限计时，清除所有宽限设置"""
+        """取消宽限计时，清除所有宽限设置"""
         if self._grace_end_time is not None:
-            self.logger.info("重置宽限计时，清除所有宽限设置")
+            self.logger.info("取消宽限计时")
             self._grace_end_time = None
             self._grace_was_dim_state = False
 
-            # 如果当前应该是暗的，立即执行变暗
+            # 如果当前应该是暗的，直接设置为暗亮度（不执行闪烁动画）
             if self._is_in_dim_period() and not self._is_dim_state:
-                self.logger.info("重置后立即执行变暗")
-                self._is_changing = True
-                success = self.controller.flash_animation(
-                    self.config.normal_brightness,
-                    self.config.dim_brightness,
-                    self.config.flash_duration,
-                    self.config.flash_count
-                )
-                self._is_changing = False
+                self.logger.info("取消宽限后立即设置暗亮度")
+                success = self.controller.set_brightness(self.config.dim_brightness)
                 if success:
                     self._is_dim_state = True
                     self.current_brightness = self.config.dim_brightness
                 else:
-                    self.logger.error("重置后变暗失败")
+                    self.logger.error("取消宽限后设置暗亮度失败")
         else:
-            self.logger.info("当前没有宽限计时，无需重置")
+            self.logger.info("当前没有宽限计时，无需取消")
 
     def get_grace_remaining(self) -> Tuple[int, int]:
         """
@@ -631,32 +624,38 @@ class SystemTrayApp:
 
     def _show_grace_remaining(self, icon):
         """显示宽限剩余时间"""
-        try:
-            import tkinter as tk
-            from tkinter import messagebox
+        def show_message():
+            try:
+                import tkinter as tk
+                from tkinter import messagebox
 
-            # 隐藏主窗口
-            root = tk.Tk()
-            root.withdraw()
+                # 创建新窗口
+                root = tk.Tk()
+                root.withdraw()
 
-            # 获取剩余时间
-            minutes, seconds = self.scheduler.get_grace_remaining()
+                # 获取剩余时间
+                minutes, seconds = self.scheduler.get_grace_remaining()
 
-            if minutes == 0 and seconds == 0:
-                message = "当前没有宽限计时"
-            else:
-                message = f"宽限剩余时间：\n{minutes} 分钟 {seconds} 秒"
+                if minutes == 0 and seconds == 0:
+                    message = "当前没有宽限计时"
+                else:
+                    message = f"宽限剩余时间：\n{minutes} 分钟 {seconds} 秒"
 
-            # 显示消息框
-            messagebox.showinfo("宽限剩余", message)
+                # 显示消息框
+                messagebox.showinfo("宽限剩余", message)
 
-            # 关闭窗口
-            root.destroy()
+                # 销毁窗口
+                root.destroy()
 
-            self.logger.info(f"显示宽限剩余时间: {minutes}分{seconds}秒")
+                self.logger.info(f"显示宽限剩余时间: {minutes}分{seconds}秒")
 
-        except Exception as e:
-            self.logger.error(f"显示宽限剩余时间失败: {e}")
+            except Exception as e:
+                self.logger.error(f"显示宽限剩余时间失败: {e}")
+
+        # 在新线程中显示弹窗，避免阻塞托盘
+        import threading
+        thread = threading.Thread(target=show_message, daemon=True)
+        thread.start()
 
     def _build_menu(self):
         """构建菜单"""
@@ -670,7 +669,7 @@ class SystemTrayApp:
             pystray.MenuItem("宽限30分钟", self._grace_30_minutes),
             pystray.MenuItem("宽限剩余", self._show_grace_remaining),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("重置管理", self._reset_grace),
+            pystray.MenuItem("取消宽限", self._reset_grace),
             pystray.MenuItem("打开配置文件", self._open_config_file),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出", self._exit_app)
